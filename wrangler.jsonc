@@ -1,6 +1,15 @@
-"observability": {
-  "logs": {
-    "enabled": true,
-    "invocation_logs": true
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bybit-ai-trader",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-19",
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "observability": {
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    }
   }
 }
