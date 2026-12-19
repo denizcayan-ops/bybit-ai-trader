@@ -1,6 +1,11 @@
 const API = "https://api.bybit.eu/v5/market";
 const SYMBOLS = ["BTCUSDC", "ETHUSDC"];
 const WORKER_URL = "https://bybit-ai-trader.deniz-cayan.workers.dev/market-check";
+const STRATEGIES = [
+  { name: "sma_trend200", trend200: true },
+  { name: "donchian_wide", strategy: "donchian", stop: 0.03, take: 0.06 },
+  { name: "rsi_bounce", strategy: "rsi_bounce" }
+];
 const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
 const round = (v) => Number(v.toFixed(2));
 async function bybit(path, params) {
@@ -10,7 +15,7 @@ async function bybit(path, params) {
   const text = await res.text();
   let data;
   try { data = JSON.parse(text); }
-  catch { throw new Error(`Bybit HTTP ${res.status}: ${text.slice(0, 100)}`); }
+  catch { throw new Error(`Bybit HTTP ${res.status}`); }
   if (!res.ok || data.retCode !== 0) throw new Error(`Bybit: ${JSON.stringify(data)}`);
   return data.result;
 }
@@ -21,12 +26,6 @@ function rsi(closes) {
     gain += Math.max(d, 0); loss += Math.max(-d, 0);
   }
   return loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
-}
-function emaAt(closes, i, period) {
-  const k = 2 / (period + 1);
-  let v = closes[Math.max(0, i - 299)];
-  for (let j = Math.max(1, i - 299); j <= i; j++) v = closes[j] * k + v * (1 - k);
-  return v;
 }
 function signalAt(closes, i, opt = {}, list = null) {
   const close = closes[i];
@@ -41,16 +40,6 @@ function signalAt(closes, i, opt = {}, list = null) {
       const low10 = Math.min(...list.slice(i - 10, i).map((c) => c.low));
       if (close > high20 && sma200 && close > sma200) signal = "BUY_WATCH";
       else if (close < low10) signal = "SELL_WATCH";
-    } else if (opt.strategy === "bollinger") {
-      const w = closes.slice(i - 19, i + 1);
-      const sd = Math.sqrt(avg(w.map((v) => (v - sma20) ** 2)));
-      if (close < sma20 - 2 * sd && rsi14 < 35) signal = "BUY_WATCH";
-      else if (close >= sma20) signal = "SELL_WATCH";
-    } else if (opt.strategy === "ema") {
-      const e9 = emaAt(closes, i, 9), e21 = emaAt(closes, i, 21);
-      if (e9 > e21 && close > e21 && sma200 && close > sma200 &&
-          rsi14 >= 45 && rsi14 <= 65) signal = "BUY_WATCH";
-      else if (e9 < e21) signal = "SELL_WATCH";
     } else if (opt.strategy === "rsi_bounce") {
       const prev = rsi(closes.slice(i - 15, i));
       if (prev < 30 && rsi14 >= 30 && close > sma50) signal = "BUY_WATCH";
@@ -66,11 +55,11 @@ function signalAt(closes, i, opt = {}, list = null) {
   }
   return { signal, sma20, sma50, rsi14, close };
 }
-async function candles(symbol, total = 100) {
+async function candles(symbol, total = 100, interval = "15") {
   const map = new Map();
   let end;
   while (map.size < total) {
-    const p = { category: "spot", symbol, interval: "15", limit: "1000" };
+    const p = { category: "spot", symbol, interval, limit: "1000" };
     if (end) p.end = String(end);
     const list = (await bybit("kline", p)).list || [];
     if (!list.length) break;
@@ -82,7 +71,7 @@ async function candles(symbol, total = 100) {
     if (list.length < 1000) break;
   }
   return [...map.values()]
-    .filter((c) => c.start + 900000 <= Date.now())
+    .filter((c) => c.start + Number(interval) * 60000 <= Date.now())
     .sort((a, b) => a.start - b.start).slice(-total);
 }
 async function analyze(symbol) {
@@ -92,13 +81,10 @@ async function analyze(symbol) {
   const t = tickers.list?.[0];
   if (!t || list.length < 50) throw new Error(`${symbol}: мало данных`);
   const s = signalAt(list.map((c) => c.close), list.length - 1);
-  return {
-    symbol, price: Number(t.lastPrice),
+  return { symbol, price: Number(t.lastPrice),
     change24h: round(Number(t.price24hPcnt) * 100), timeframe: "15m",
-    lastClosedCandle: list[list.length - 1].time, lastClose: round(s.close),
-    sma20: round(s.sma20), sma50: round(s.sma50), rsi14: round(s.rsi14),
-    trend: s.sma20 > s.sma50 ? "UP" : "DOWN", signal: s.signal
-  };
+    lastClose: round(s.close), sma20: round(s.sma20), sma50: round(s.sma50),
+    rsi14: round(s.rsi14), trend: s.sma20 > s.sma50 ? "UP" : "DOWN", signal: s.signal };
 }
 function backtest(symbol, list, opt = {}) {
   const closes = list.map((c) => c.close), fee = 0.001;
@@ -131,25 +117,14 @@ function backtest(symbol, list, opt = {}) {
   const wins = profits.filter((p) => p > 0).length;
   return {
     name: opt.name, symbol, candles: list.length,
-    finalEquity: round(finalEquity), returnPercent: round((finalEquity - 1000) / 10),
+    returnPercent: round((finalEquity - 1000) / 10),
     maxDrawdownPercent: round(maxDD * 100), trades: profits.length,
-    wins, losses: profits.length - wins,
     winRatePercent: profits.length ? round(wins / profits.length * 100) : 0,
-    openPosition: pos ? { entryTime: pos.time, entryPrice: round(pos.entry) } : null
   };
 }
-async function backtestVariants(symbol) {
-  const list = await candles(symbol, 5000);
-  const variants = [
-    { name: "sma_trend200", trend200: true },
-    { name: "donchian20", strategy: "donchian" },
-    { name: "bollinger_reversion", strategy: "bollinger" },
-    { name: "ema9_21_trend200", strategy: "ema" },
-    { name: "rsi_bounce", strategy: "rsi_bounce" },
-    { name: "donchian_wide", strategy: "donchian", stop: 0.03, take: 0.06 },
-    { name: "bollinger_wide", strategy: "bollinger", stop: 0.03, take: 0.06 }
-  ];
-  return variants.map((opt) => backtest(symbol, list, opt));
+async function backtestVariants(symbol, interval = "15") {
+  const list = await candles(symbol, 5000, interval);
+  return STRATEGIES.map((opt) => backtest(symbol, list, opt));
 }
 async function topSymbols() {
   const data = await bybit("tickers", { category: "spot" });
@@ -159,6 +134,38 @@ async function topSymbols() {
       change24h: round(Number(t.price24hPcnt) * 100),
       turnover24h: round(Number(t.turnover24h))
     })).sort((a, b) => b.turnover24h - a.turnover24h);
+}
+async function scanUniverse(limit = 20, interval = "60") {
+  const excluded = new Set(["EURCUSDC"]);
+  const symbols = (await topSymbols())
+    .filter((s) => !excluded.has(s.symbol)).slice(0, limit);
+  const results = [], errors = [];
+  for (const item of symbols) {
+    try {
+      const list = await candles(item.symbol, 3000, interval);
+      if (list.length < 500) throw new Error(`мало свечей: ${list.length}`);
+      results.push({
+        symbol: item.symbol, turnover24h: item.turnover24h, candles: list.length,
+        variants: STRATEGIES.map((opt) => backtest(item.symbol, list, opt))
+      });
+    } catch (e) {
+      errors.push({ symbol: item.symbol, error: String(e?.message || e) });
+    }
+  }
+  const summary = STRATEGIES.map((opt) => {
+    const rows = results.map((r) => r.variants.find((v) => v.name === opt.name));
+    const returns = rows.map((r) => r.returnPercent).sort((a, b) => a - b);
+    const mid = Math.floor(returns.length / 2);
+    return {
+      name: opt.name, symbols: rows.length,
+      positive: rows.filter((r) => r.returnPercent > 0).length,
+      averageReturn: round(avg(returns)),
+      medianReturn: round(returns.length % 2 ? returns[mid] : (returns[mid - 1] + returns[mid]) / 2),
+      totalTrades: rows.reduce((s, r) => s + r.trades, 0),
+      worstDrawdown: round(Math.max(...rows.map((r) => r.maxDrawdownPercent)))
+    };
+  });
+  return { interval, limit, summary, results, errors };
 }
 async function marketAnalysis() {
   const settled = await Promise.allSettled(SYMBOLS.map(analyze));
@@ -174,18 +181,31 @@ export default {
       if (url.pathname === "/symbols") {
         const symbols = await topSymbols();
         return Response.json({
-          bot: "BYBIT AI TRADER", mode: "USDC PAIRS BY TURNOVER - READ ONLY",
+          bot: "BYBIT AI TRADER", mode: "USDC PAIRS - READ ONLY",
           timestamp: new Date().toISOString(), count: symbols.length, symbols
+        });
+      }
+      if (url.pathname === "/scan") {
+        const limit = Math.min(30, Math.max(1, Number(url.searchParams.get("limit") || 20)));
+        const interval = url.searchParams.get("interval") || "60";
+        if (!["15", "60"].includes(interval)) {
+          return Response.json({ error: "interval только 15 или 60" }, { status: 400 });
+        }
+        return Response.json({
+          bot: "BYBIT AI TRADER", mode: "UNIVERSE SCAN - NO REAL MONEY",
+          timestamp: new Date().toISOString(),
+          ...(await scanUniverse(limit, interval))
         });
       }
       if (url.pathname === "/backtest") {
         const symbol = url.searchParams.get("symbol") || "BTCUSDC";
-        if (!SYMBOLS.includes(symbol)) {
-          return Response.json({ error: "Только BTCUSDC или ETHUSDC" }, { status: 400 });
+        const interval = url.searchParams.get("interval") || "15";
+        if (!symbol.endsWith("USDC") || !["15", "60"].includes(interval)) {
+          return Response.json({ error: "Нужна USDC-пара и interval 15 или 60" }, { status: 400 });
         }
         return Response.json({
-          bot: "BYBIT AI TRADER", mode: "BACKTEST FAMILIES - NO REAL MONEY",
-          timestamp: new Date().toISOString(), variants: await backtestVariants(symbol)
+          bot: "BYBIT AI TRADER", mode: "BACKTEST - NO REAL MONEY",
+          timestamp: new Date().toISOString(), interval, variants: await backtestVariants(symbol, interval)
         });
       }
     } catch (e) {
@@ -200,11 +220,9 @@ export default {
   async scheduled(controller) {
     const res = await fetch(WORKER_URL);
     const result = await res.json();
-    console.log(JSON.stringify({
-      event: "scheduled_market_check",
+    console.log(JSON.stringify({ event: "scheduled_market_check",
       scheduledTime: new Date(controller.scheduledTime).toISOString(),
-      status: res.status, market: result.market, errors: result.errors
-    }));
+      status: res.status, market: result.market, errors: result.errors }));
     if (result.errors?.length) console.error("Market data errors:", result.errors);
   }
 };
