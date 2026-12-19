@@ -93,7 +93,7 @@ async function momentumTest(limit = 20) {
   series.forEach((s) => {
     s.closes = times.map((t) => s.byTime.get(t) ?? null); delete s.byTime;
   });
-  const start = 200;
+  const start = 100;
   function simulate(opt) {
     let equity = 1000, peak = 1000, maxDD = 0, weights = new Map(), rebalances = 0;
     const btc = series.find((s) => s.symbol === "BTCUSDC");
@@ -143,18 +143,17 @@ async function momentumTest(limit = 20) {
     };
   }
   const base = { lookback: 30, hold: 7, top: 3 };
-  const abs = { ...base, absolute: true, btcFilter: true };
+  const btcOnly = { ...base, top: 1, universe: 1, btcFilter: true };
   const variants = [
-    { ...abs, name: "abs_btc200_concentrated" },
-    { ...abs, name: "abs_btc200_fixed_top3", fixedSlot: true },
-    { ...abs, name: "abs_btc100_fixed_top3", fixedSlot: true, btcSma: 100 },
-    { ...abs, name: "abs60_btc200_fixed", lookback: 60, fixedSlot: true },
-    { ...abs, name: "abs90_btc200_fixed", lookback: 90, fixedSlot: true },
-    { ...abs, name: "abs_btc200_fixed_top5", top: 5, fixedSlot: true },
-    { ...abs, name: "abs_btc200_fixed_monthly", hold: 30, fixedSlot: true },
-    { ...base, name: "relative_btc200_fixed", btcFilter: true, fixedSlot: true },
-    { ...base, name: "btc_trend_sma200_cash", top: 1, absolute: true, universe: 1 },
-    { ...base, name: "btc_trend_sma100_cash", top: 1, absolute: true, universe: 1, btcFilter: true, btcSma: 100 }
+    { ...btcOnly, name: "btc_sma50_daily", btcSma: 50, hold: 1 },
+    { ...btcOnly, name: "btc_sma100_daily", btcSma: 100, hold: 1 },
+    { ...btcOnly, name: "btc_sma50_weekly", btcSma: 50 },
+    { ...btcOnly, name: "btc_sma100_weekly", btcSma: 100 },
+    { ...btcOnly, name: "btc_sma150_weekly_start200", btcSma: 150, startOffset: 100 },
+    { ...btcOnly, name: "btc_sma200_weekly_start200", btcSma: 200, startOffset: 100 },
+    { ...btcOnly, name: "btc_sma100_monthly", btcSma: 100, hold: 30 },
+    { ...base, name: "abs_mom30_btc200_start200", absolute: true,
+      btcFilter: true, fixedSlot: true, startOffset: 100 }
   ].map(simulate);
   const btc = series.find((s) => s.symbol === "BTCUSDC");
   const last = times.length - 1;
