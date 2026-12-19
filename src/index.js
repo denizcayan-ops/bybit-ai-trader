@@ -29,18 +29,7 @@ function signalAt(closes, i, opt = {}, list = null) {
   const sma200 = i >= 199 ? avg(closes.slice(i - 199, i + 1)) : null;
   const rsi14 = rsi(closes.slice(i - 14, i + 1));
   let signal = "HOLD";
-  if (opt.strategy && list) {
-    if (opt.strategy === "donchian") {
-      const high20 = Math.max(...list.slice(i - 20, i).map((c) => c.high));
-      const low10 = Math.min(...list.slice(i - 10, i).map((c) => c.low));
-      if (close > high20 && sma200 && close > sma200) signal = "BUY_WATCH";
-      else if (close < low10) signal = "SELL_WATCH";
-    } else if (opt.strategy === "rsi_bounce") {
-      const prev = rsi(closes.slice(i - 15, i));
-      if (prev < 30 && rsi14 >= 30 && close > sma50) signal = "BUY_WATCH";
-      else if (rsi14 > 60 || close < sma20) signal = "SELL_WATCH";
-    }
-  } else {
+  {
     const trendOk = !opt.trend200 || (sma200 && close > sma200 && sma50 > sma200);
     if (trendOk && sma20 > sma50 && close > sma20 && rsi14 >= 45 && rsi14 <= 65) {
       signal = "BUY_WATCH";
@@ -123,10 +112,12 @@ async function momentumTest(limit = 20) {
           symbol: s.symbol, score: s.closes[i] / s.closes[i - opt.lookback] - 1
         })).sort((a, b) => b.score - a.score).slice(0, opt.top);
         if (opt.btcFilter) {
-          const sma200 = avg(btc.closes.slice(i - 199, i + 1));
-          if (btc.closes[i] <= sma200) ranked = [];
+          const period = opt.btcSma || 200;
+          const sma = avg(btc.closes.slice(i - period + 1, i + 1).filter(Boolean));
+          if (btc.closes[i] <= sma) ranked = [];
         }
-        const next = new Map(ranked.map((r) => [r.symbol, (opt.exposure || 1) / ranked.length]));
+        const slots = opt.fixedSlot ? opt.top : ranked.length;
+        const next = new Map(ranked.map((r) => [r.symbol, (opt.exposure || 1) / slots]));
         let turnover = 0;
         new Set([...weights.keys(), ...next.keys()]).forEach((symbol) => {
           turnover += Math.abs((next.get(symbol) || 0) - (weights.get(symbol) || 0));
@@ -152,16 +143,18 @@ async function momentumTest(limit = 20) {
     };
   }
   const base = { lookback: 30, hold: 7, top: 3 };
+  const abs = { ...base, absolute: true, btcFilter: true };
   const variants = [
-    { ...base, name: "relative_mom30_top3" },
-    { ...base, name: "absolute_mom30_top3", absolute: true },
-    { ...base, name: "absolute_mom60_top3", lookback: 60, absolute: true },
-    { ...base, name: "absolute_mom90_top3", lookback: 90, absolute: true },
-    { ...base, name: "absolute_mom30_top5", top: 5, absolute: true },
-    { ...base, name: "absolute_mom30_monthly", hold: 30, absolute: true },
-    { ...base, name: "absolute_mom30_btc_filter", absolute: true, btcFilter: true },
-    { ...base, name: "absolute_mom30_half_cash", absolute: true, exposure: 0.5 },
-    { ...base, name: "btc_trend_or_cash", top: 1, absolute: true, universe: 1 }
+    { ...abs, name: "abs_btc200_concentrated" },
+    { ...abs, name: "abs_btc200_fixed_top3", fixedSlot: true },
+    { ...abs, name: "abs_btc100_fixed_top3", fixedSlot: true, btcSma: 100 },
+    { ...abs, name: "abs60_btc200_fixed", lookback: 60, fixedSlot: true },
+    { ...abs, name: "abs90_btc200_fixed", lookback: 90, fixedSlot: true },
+    { ...abs, name: "abs_btc200_fixed_top5", top: 5, fixedSlot: true },
+    { ...abs, name: "abs_btc200_fixed_monthly", hold: 30, fixedSlot: true },
+    { ...base, name: "relative_btc200_fixed", btcFilter: true, fixedSlot: true },
+    { ...base, name: "btc_trend_sma200_cash", top: 1, absolute: true, universe: 1 },
+    { ...base, name: "btc_trend_sma100_cash", top: 1, absolute: true, universe: 1, btcFilter: true, btcSma: 100 }
   ].map(simulate);
   const btc = series.find((s) => s.symbol === "BTCUSDC");
   const last = times.length - 1;
