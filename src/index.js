@@ -33,18 +33,22 @@ function rsi(closes) {
   return 100 - 100 / (1 + gain / loss);
 }
 
-function signalAt(closes, i) {
+function signalAt(closes, i, opt = {}) {
+  const fast = opt.fast || 20, slow = opt.slow || 50;
   const close = closes[i];
-  const sma20 = avg(closes.slice(i - 19, i + 1));
-  const sma50 = avg(closes.slice(i - 49, i + 1));
+  const sma20 = avg(closes.slice(i - fast + 1, i + 1));
+  const sma50 = avg(closes.slice(i - slow + 1, i + 1));
+  const sma200 = i >= 199 ? avg(closes.slice(i - 199, i + 1)) : null;
   const rsi14 = rsi(closes.slice(i - 14, i + 1));
+  const trendOk = !opt.trend200 || (sma200 && close > sma200 && sma50 > sma200);
   let signal = "HOLD";
-  if (sma20 > sma50 && close > sma20 && rsi14 >= 45 && rsi14 <= 65) {
+  if (trendOk && sma20 > sma50 && close > sma20 &&
+      rsi14 >= (opt.rsiMin ?? 45) && rsi14 <= (opt.rsiMax ?? 65)) {
     signal = "BUY_WATCH";
   } else if (sma20 < sma50 && close < sma20 && rsi14 >= 35 && rsi14 <= 55) {
     signal = "SELL_WATCH";
   }
-  return { signal, sma20, sma50, rsi14, close };
+  return { signal, sma20, sma50, sma200, rsi14, close };
 }
 
 function mapCandle(c) {
@@ -102,20 +106,19 @@ async function analyze(symbol) {
   };
 }
 
-async function backtest(symbol) {
-  const list = await candles(symbol, 5000);
+function backtest(symbol, list, opt = {}) {
   const closes = list.map((c) => c.close);
   const fee = 0.001;
   let balance = 1000, peak = 1000, maxDD = 0, pos = null;
   const trades = [];
 
-  for (let i = 50; i < list.length - 1; i++) {
+  for (let i = 210; i < list.length - 1; i++) {
     const c = list[i], next = list[i + 1];
     if (pos) {
       let exit = null, why = null;
-      if (c.low <= pos.entry * 0.98) { exit = pos.entry * 0.98; why = "STOP_LOSS"; }
-      else if (c.high >= pos.entry * 1.04) { exit = pos.entry * 1.04; why = "TAKE_PROFIT"; }
-      else if (signalAt(closes, i).signal === "SELL_WATCH") {
+      if (c.low <= pos.entry * (1 - (opt.stop || 0.02))) { exit = pos.entry * (1 - (opt.stop || 0.02)); why = "STOP_LOSS"; }
+      else if (c.high >= pos.entry * (1 + (opt.take || 0.04))) { exit = pos.entry * (1 + (opt.take || 0.04)); why = "TAKE_PROFIT"; }
+      else if (signalAt(closes, i, opt).signal === "SELL_WATCH") {
         exit = next.open; why = "SELL_SIGNAL";
       }
       if (exit !== null) {
@@ -132,7 +135,7 @@ async function backtest(symbol) {
         pos = null;
       }
     }
-    if (!pos && signalAt(closes, i).signal === "BUY_WATCH") {
+    if (!pos && signalAt(closes, i, opt).signal === "BUY_WATCH") {
       const budget = balance * 0.2;
       const qty = budget / (next.open * (1 + fee));
       const cost = qty * next.open * (1 + fee);
@@ -147,6 +150,7 @@ async function backtest(symbol) {
   const finalEquity = balance + (pos ? pos.qty * list[list.length - 1].close : 0);
   const wins = trades.filter((t) => t.profit > 0).length;
   return {
+    name: opt.name || "base",
     symbol, timeframe: "15m", candles: list.length,
     from: list[0]?.time, to: list[list.length - 1]?.time,
     startBalance: 1000, finalEquity: round(finalEquity),
@@ -157,6 +161,22 @@ async function backtest(symbol) {
     openPosition: pos ? { entryTime: pos.time, entryPrice: round(pos.entry) } : null,
     lastTrades: trades.slice(-10)
   };
+}
+
+async function backtestVariants(symbol) {
+  const list = await candles(symbol, 5000);
+  const variants = [
+    { name: "base" },
+    { name: "trend200", trend200: true },
+    { name: "pullback_rsi40_55", trend200: true, rsiMin: 40, rsiMax: 55 },
+    { name: "slow_sma30_100", trend200: true, fast: 30, slow: 100 },
+    { name: "wide_stop3_take6", trend200: true, stop: 0.03, take: 0.06 }
+  ];
+  return variants.map((opt) => {
+    const r = backtest(symbol, list, opt);
+    delete r.lastTrades;
+    return r;
+  });
 }
 
 async function marketAnalysis() {
@@ -179,9 +199,9 @@ export default {
       try {
         return Response.json({
           bot: "BYBIT AI TRADER",
-          mode: "BACKTEST 50 DAYS - NO REAL MONEY",
+          mode: "BACKTEST VARIANTS 50 DAYS - NO REAL MONEY",
           timestamp: new Date().toISOString(),
-          result: await backtest(symbol)
+          variants: await backtestVariants(symbol)
         });
       } catch (e) {
         return Response.json({ error: String(e?.message || e) }, { status: 502 });
