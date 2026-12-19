@@ -97,9 +97,10 @@ async function momentumTest(limit = 20) {
     const list = await candles(item.symbol, 5000, "60");
     series.push({ symbol: item.symbol, byTime: new Map(list.map((c) => [c.start, c.close])) });
   }
-  const times = [...series[0].byTime.keys()]
-    .filter((t) => series.every((s) => s.byTime.has(t))).sort((a, b) => a - b);
-  series.forEach((s) => { s.closes = times.map((t) => s.byTime.get(t)); delete s.byTime; });
+  const times = [...series[0].byTime.keys()].sort((a, b) => a - b);
+  series.forEach((s) => {
+    s.closes = times.map((t) => s.byTime.get(t) ?? null); delete s.byTime;
+  });
   const start = 1440;
   function simulate(opt) {
     let equity = 1000, peak = 1000, maxDD = 0, weights = new Map(), rebalances = 0;
@@ -109,7 +110,9 @@ async function momentumTest(limit = 20) {
       if ((i - simStart) % opt.hold === 0) {
         const universe = series.slice(0, opt.universe || 20)
           .filter((s) => !(opt.exclude || []).includes(s.symbol));
-        let ranked = universe.map((s) => ({
+        let ranked = universe
+          .filter((s) => s.closes[i] && s.closes[i - opt.lookback])
+          .map((s) => ({
           symbol: s.symbol, score: s.closes[i] / s.closes[i - opt.lookback] - 1
         })).sort((a, b) => b.score - a.score).slice(0, opt.top);
         if (opt.btcFilter) {
@@ -127,7 +130,9 @@ async function momentumTest(limit = 20) {
       let change = 0;
       weights.forEach((weight, symbol) => {
         const s = series.find((x) => x.symbol === symbol);
-        change += weight * (s.closes[i + 1] / s.closes[i] - 1);
+        if (s.closes[i] && s.closes[i + 1]) {
+          change += weight * (s.closes[i + 1] / s.closes[i] - 1);
+        }
       });
       equity *= 1 + change;
       peak = Math.max(peak, equity);
@@ -157,8 +162,9 @@ async function momentumTest(limit = 20) {
   const last = times.length - 1;
   const benchmarks = {
     btcHoldPercent: round((btc.closes[last] / btc.closes[start] - 1) * 100),
-    equalWeightHoldPercent: round(avg(series.map(
-      (s) => (s.closes[last] / s.closes[start] - 1) * 100)))
+    equalWeightHoldPercent: round(avg(series
+      .filter((s) => s.closes[start] && s.closes[last])
+      .map((s) => (s.closes[last] / s.closes[start] - 1) * 100)))
   };
   return {
     symbols: series.map((s) => s.symbol), candles: times.length,
