@@ -127,11 +127,11 @@ async function analyzeSymbol(symbol) {
   };
 }
 
-function signalForCloses(closes) {
-  const lastClose = closes[closes.length - 1];
-  const sma20 = sma(closes, 20);
-  const sma50 = sma(closes, 50);
-  const rsi14 = rsi(closes, 14);
+function signalForCloses(closes, endIndex = closes.length - 1) {
+  const lastClose = closes[endIndex];
+  const sma20 = average(closes.slice(endIndex - 19, endIndex + 1));
+  const sma50 = average(closes.slice(endIndex - 49, endIndex + 1));
+  const rsi14 = rsi(closes.slice(endIndex - 14, endIndex + 1), 14);
 
   let signal = "HOLD";
   if (sma20 > sma50 && lastClose > sma20 && rsi14 >= 45 && rsi14 <= 65) {
@@ -164,8 +164,50 @@ async function getCandles(symbol, limit = 100) {
     .reverse();
 }
 
+async function getCandlesHistory(symbol, total = 5000) {
+  const byTime = new Map();
+  let end;
+
+  while (byTime.size < total) {
+    const params = {
+      category: "spot",
+      symbol,
+      interval: "15",
+      limit: "1000"
+    };
+    if (end) params.end = String(end);
+
+    const result = await bybitGet("kline", params);
+    const list = result.list || [];
+    if (list.length === 0) break;
+
+    for (const candle of list) {
+      const start = Number(candle[0]);
+      byTime.set(start, {
+        time: new Date(start).toISOString(),
+        start,
+        open: Number(candle[1]),
+        high: Number(candle[2]),
+        low: Number(candle[3]),
+        close: Number(candle[4]),
+        volume: Number(candle[5])
+      });
+    }
+
+    const oldestStart = Math.min(...list.map((candle) => Number(candle[0])));
+    end = oldestStart - 1;
+    if (list.length < 1000) break;
+  }
+
+  const now = Date.now();
+  return [...byTime.values()]
+    .filter((candle) => candle.start + 15 * 60 * 1000 <= now)
+    .sort((a, b) => a.start - b.start)
+    .slice(-total);
+}
+
 async function backtestSymbol(symbol) {
-  const candles = await getCandles(symbol, 1000);
+  const candles = await getCandlesHistory(symbol, 5000);
   const closes = candles.map((candle) => candle.close);
   const feeRate = 0.001;
   const positionFraction = 0.2;
@@ -186,164 +228,4 @@ async function backtestSymbol(symbol) {
       const stopPrice = position.entryPrice * (1 - stopLoss);
       const takePrice = position.entryPrice * (1 + takeProfit);
       let exitPrice = null;
-      let exitReason = null;
-
-      if (candle.low <= stopPrice) {
-        exitPrice = stopPrice;
-        exitReason = "STOP_LOSS";
-      } else if (candle.high >= takePrice) {
-        exitPrice = takePrice;
-        exitReason = "TAKE_PROFIT";
-      } else {
-        const { signal } = signalForCloses(closes.slice(0, i + 1));
-        if (signal === "SELL_WATCH") {
-          exitPrice = nextCandle.open;
-          exitReason = "SELL_SIGNAL";
-        }
-      }
-
-      if (exitPrice !== null) {
-        const grossValue = position.quantity * exitPrice;
-        const exitFee = grossValue * feeRate;
-        const netValue = grossValue - exitFee;
-        const profit = netValue - position.cost;
-        balance += netValue;
-        trades.push({
-          entryTime: position.entryTime,
-          exitTime: candle.time,
-          entryPrice: round(position.entryPrice),
-          exitPrice: round(exitPrice),
-          profit: round(profit),
-          profitPercent: round((profit / position.cost) * 100),
-          reason: exitReason
-        });
-        position = null;
-      }
-    }
-
-    if (!position) {
-      const { signal } = signalForCloses(closes.slice(0, i + 1));
-      if (signal === "BUY_WATCH") {
-        const budget = balance * positionFraction;
-        const entryPrice = nextCandle.open;
-        const quantity = budget / (entryPrice * (1 + feeRate));
-        const cost = quantity * entryPrice * (1 + feeRate);
-        balance -= cost;
-        position = {
-          entryTime: nextCandle.time,
-          entryPrice,
-          quantity,
-          cost
-        };
-      }
-    }
-
-    const equity = balance + (position ? position.quantity * candle.close : 0);
-    peakBalance = Math.max(peakBalance, equity);
-    maxDrawdown = Math.max(maxDrawdown, (peakBalance - equity) / peakBalance);
-  }
-
-  const finalEquity = balance + (
-    position ? position.quantity * candles[candles.length - 1].close : 0
-  );
-  const wins = trades.filter((trade) => trade.profit > 0).length;
-
-  return {
-    symbol,
-    timeframe: "15m",
-    candles: candles.length,
-    from: candles[0]?.time,
-    to: candles[candles.length - 1]?.time,
-    startBalance: 1000,
-    finalEquity: round(finalEquity),
-    returnPercent: round(((finalEquity - 1000) / 1000) * 100),
-    maxDrawdownPercent: round(maxDrawdown * 100),
-    trades: trades.length,
-    wins,
-    losses: trades.length - wins,
-    winRatePercent: trades.length ? round((wins / trades.length) * 100) : 0,
-    openPosition: position ? {
-      entryTime: position.entryTime,
-      entryPrice: round(position.entryPrice)
-    } : null,
-    lastTrades: trades.slice(-10)
-  };
-}
-
-async function getMarketAnalysis() {
-  const settled = await Promise.allSettled(SYMBOLS.map(analyzeSymbol));
-  const market = [];
-  const errors = [];
-
-  for (const result of settled) {
-    if (result.status === "fulfilled") {
-      market.push(result.value);
-    } else {
-      errors.push(String(result.reason?.message || result.reason));
-    }
-  }
-
-  return { market, errors };
-}
-
-export default {
-  async fetch(request) {
-    const url = new URL(request.url);
-
-    if (url.pathname === "/backtest") {
-      const symbol = url.searchParams.get("symbol") || "BTCUSDC";
-      if (!SYMBOLS.includes(symbol)) {
-        return Response.json(
-          { error: `Поддерживаются только ${SYMBOLS.join(", ")}` },
-          { status: 400 }
-        );
-      }
-
-      try {
-        return Response.json({
-          bot: "BYBIT AI TRADER",
-          mode: "BACKTEST - NO REAL MONEY",
-          timestamp: new Date().toISOString(),
-          result: await backtestSymbol(symbol)
-        });
-      } catch (error) {
-        return Response.json(
-          { error: String(error?.message || error) },
-          { status: 502 }
-        );
-      }
-    }
-
-    const { market, errors } = await getMarketAnalysis();
-
-    return Response.json(
-      {
-        bot: "BYBIT AI TRADER",
-        mode: "READ ONLY - PAPER SIGNALS",
-        timestamp: new Date().toISOString(),
-        market,
-        errors
-      },
-      { status: market.length > 0 ? 200 : 502 }
-    );
-  },
-
-  async scheduled(controller, env, ctx) {
-    const response = await fetch(
-      "https://bybit-ai-trader.deniz-cayan.workers.dev/market-check"
-    );
-    const result = await response.json();
-
-    console.log(JSON.stringify({
-      event: "scheduled_market_check",
-      scheduledTime: new Date(controller.scheduledTime).toISOString(),
-      status: response.status,
-      market: result.market,
-      errors: result.errors
-    }));
-
-    if (result.errors?.length > 0) {
-      console.error("Market data errors:", result.errors);
-    }
-  }
-};
+      let exit
