@@ -1,18 +1,13 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "bybit-ai-trader",
   "main": "src/index.js",
   "compatibility_date": "2026-12-19",
-  "triggers": {
-    "crons": ["1,16,31,46 * * * *"]
-  },
+  "triggers": { "crons": ["1,16,31,46 * * * *"] },
   "observability": {
-    "logs": {
-      "enabled": true,
-      "invocation_logs": true
-    }
+    "logs": { "enabled": true, "invocation_logs": true }
   },
-  "placement": {
-    "region": "gcp:europe-west4"
-  }
+  "placement": { "region": "gcp:europe-west4" },
+  "kv_namespaces": [
+    { "binding": "PAPER", "id": "6c896b3054d04c69bb104a91bf721e6c" }
+  ]
 }
