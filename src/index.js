@@ -2,86 +2,90 @@ const BYBIT_API = "https://api.bybit.eu/v5/market/tickers";
 const SYMBOLS = ["BTCUSDC", "ETHUSDC"];
 
 async function getTicker(symbol) {
-  const url = new URL(BYBIT_API);
-  url.searchParams.set("category", "spot");
-  url.searchParams.set("symbol", symbol);
+const url = new URL(BYBIT_API);
+url.searchParams.set("category", "spot");
+url.searchParams.set("symbol", symbol);
 
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(10000),
-    headers: { accept: "application/json" }
-  });
+const response = await fetch(url, {
+signal: AbortSignal.timeout(10000),
+headers: { accept: "application/json" }
+});
 
-  const text = await response.text();
-  let data;
+const text = await response.text();
+let data;
 
-  try {
-    data = JSON.parse(text);
-  } catch {
-    throw new Error(
-      `${symbol}: Bybit вернул не JSON, HTTP ${response.status}: ${text.slice(0, 120)}`
-    );
-  }
+try {
+data = JSON.parse(text);
+} catch {
+throw new Error(
+${symbol}: Bybit вернул не JSON, HTTP ${response.status}: ${text.slice(0, 120)}
+);
+}
 
-  if (!response.ok || data.retCode !== 0) {
-    throw new Error(`${symbol}: Bybit error HTTP ${response.status}: ${JSON.stringify(data)}`);
-  }
+if (!response.ok || data.retCode !== 0) {
+throw new Error(${symbol}: Bybit error HTTP ${response.status}: ${JSON.stringify(data)});
+}
 
-  const ticker = data.result?.list?.[0];
-  if (!ticker) {
-    throw new Error(`${symbol}: Bybit вернул пустой список`);
-  }
+const ticker = data.result?.list?.[0];
+if (!ticker) {
+throw new Error(${symbol}: Bybit вернул пустой список);
+}
 
-  return {
-    symbol,
-    price: Number(ticker.lastPrice),
-    change24h: Number(ticker.price24hPcnt) * 100
-  };
+return {
+symbol,
+price: Number(ticker.lastPrice),
+change24h: Number(ticker.price24hPcnt) * 100
+};
 }
 
 async function getMarketData() {
-  const settled = await Promise.allSettled(SYMBOLS.map(getTicker));
-  const market = [];
-  const errors = [];
+const settled = await Promise.allSettled(SYMBOLS.map(getTicker));
+const market = [];
+const errors = [];
 
-  for (const result of settled) {
-    if (result.status === "fulfilled") {
-      market.push(result.value);
-    } else {
-      errors.push(String(result.reason?.message || result.reason));
-    }
-  }
+for (const result of settled) {
+if (result.status === "fulfilled") {
+market.push(result.value);
+} else {
+errors.push(String(result.reason?.message || result.reason));
+}
+}
 
-  return { market, errors };
+return { market, errors };
 }
 
 export default {
-  async fetch() {
-    const { market, errors } = await getMarketData();
+async fetch() {
+const { market, errors } = await getMarketData();
 
-    return Response.json(
-      {
-        bot: "BYBIT AI TRADER",
-        mode: "READ ONLY",
-        timestamp: new Date().toISOString(),
-        market,
-        errors
-      },
-      { status: market.length > 0 ? 200 : 502 }
-    );
+return Response.json(
+  {
+    bot: "BYBIT AI TRADER",
+    mode: "READ ONLY",
+    timestamp: new Date().toISOString(),
+    market,
+    errors
   },
+  { status: market.length > 0 ? 200 : 502 }
+);
+},
 
-  async scheduled(controller, env, ctx) {
-    const { market, errors } = await getMarketData();
+async scheduled(controller, env, ctx) {
+const response = await env.SELF.fetch(
+"https://bybit-ai-trader.internal/market-check"
+);
+const result = await response.json();
 
-    console.log(JSON.stringify({
-      event: "scheduled_market_check",
-      scheduledTime: new Date(controller.scheduledTime).toISOString(),
-      market,
-      errors
-    }));
+console.log(JSON.stringify({
+  event: "scheduled_market_check",
+  scheduledTime: new Date(controller.scheduledTime).toISOString(),
+  status: response.status,
+  market: result.market,
+  errors: result.errors
+}));
 
-    if (errors.length > 0) {
-      console.error("Market data errors:", errors);
-    }
-  }
+if (result.errors?.length > 0) {
+  console.error("Market data errors:", result.errors);
+}
+}
 };
