@@ -4,7 +4,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-19",
   "triggers": {
-    "crons": ["* * * * *"]
+    "crons": ["1,16,31,46 * * * *"]
   },
   "observability": {
     "logs": {
@@ -14,11 +14,5 @@
   },
   "placement": {
     "region": "gcp:europe-west4"
-  },
-  "services": [
-    {
-      "binding": "SELF",
-      "service": "bybit-ai-trader"
-    }
-  ]
+  }
 }
