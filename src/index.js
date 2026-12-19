@@ -95,7 +95,7 @@ async function momentumTest(limit = 20) {
   });
   const start = 100;
   function simulate(opt) {
-    let equity = 1000, peak = 1000, maxDD = 0, weights = new Map(), rebalances = 0;
+    let equity = 1000, peak = 1000, maxDD = 0, weights = new Map(), rebalances = 0, switches = 0;
     const btc = series.find((s) => s.symbol === "BTCUSDC");
     const simStart = start + (opt.startOffset || 0);
     for (let i = simStart; i < times.length - 1; i++) {
@@ -114,7 +114,9 @@ async function momentumTest(limit = 20) {
         if (opt.btcFilter) {
           const period = opt.btcSma || 200;
           const sma = avg(btc.closes.slice(i - period + 1, i + 1).filter(Boolean));
-          if (btc.closes[i] <= sma) ranked = [];
+          const band = opt.hysteresis || 0;
+          const threshold = sma * (weights.size ? 1 - band : 1 + band);
+          if (btc.closes[i] <= threshold) ranked = [];
         }
         const slots = opt.fixedSlot ? opt.top : ranked.length;
         const next = new Map(ranked.map((r) => [r.symbol, (opt.exposure || 1) / slots]));
@@ -122,6 +124,7 @@ async function momentumTest(limit = 20) {
         new Set([...weights.keys(), ...next.keys()]).forEach((symbol) => {
           turnover += Math.abs((next.get(symbol) || 0) - (weights.get(symbol) || 0));
         });
+        if (turnover > 0) switches++;
         equity *= 1 - turnover * 0.001;
         weights = next; rebalances++;
       }
@@ -138,77 +141,19 @@ async function momentumTest(limit = 20) {
     }
     return {
       name: opt.name, returnPercent: round((equity - 1000) / 10),
-      maxDrawdownPercent: round(maxDD * 100), rebalances,
+      maxDrawdownPercent: round(maxDD * 100), rebalances, switches,
       holdings: [...weights.keys()]
     };
   }
   const base = { lookback: 30, hold: 7, top: 3 };
   const btcOnly = { ...base, top: 1, universe: 1, btcFilter: true };
+  const daily = { ...btcOnly, hold: 1 };
   const variants = [
-    { ...btcOnly, name: "btc_sma50_daily", btcSma: 50, hold: 1 },
-    { ...btcOnly, name: "btc_sma100_daily", btcSma: 100, hold: 1 },
-    { ...btcOnly, name: "btc_sma50_weekly", btcSma: 50 },
-    { ...btcOnly, name: "btc_sma100_weekly", btcSma: 100 },
-    { ...btcOnly, name: "btc_sma150_weekly_start200", btcSma: 150, startOffset: 100 },
-    { ...btcOnly, name: "btc_sma200_weekly_start200", btcSma: 200, startOffset: 100 },
-    { ...btcOnly, name: "btc_sma100_monthly", btcSma: 100, hold: 30 },
-    { ...base, name: "abs_mom30_btc200_start200", absolute: true,
-      btcFilter: true, fixedSlot: true, startOffset: 100 }
-  ].map(simulate);
-  const btc = series.find((s) => s.symbol === "BTCUSDC");
-  const last = times.length - 1;
-  const benchmarks = {
-    btcHoldPercent: round((btc.closes[last] / btc.closes[start] - 1) * 100),
-    equalWeightHoldPercent: round(avg(series
-      .filter((s) => s.closes[start] && s.closes[last])
-      .map((s) => (s.closes[last] / s.closes[start] - 1) * 100)))
-  };
-  return {
-    symbols: series.map((s) => s.symbol), candles: times.length,
-    from: new Date(times[start]).toISOString(), to: new Date(times[last]).toISOString(),
-    variants, benchmarks
-  };
-}
-async function marketAnalysis() {
-  const settled = await Promise.allSettled(SYMBOLS.map(analyze));
-  const market = [], errors = [];
-  settled.forEach((r) => r.status === "fulfilled"
-    ? market.push(r.value) : errors.push(String(r.reason?.message || r.reason)));
-  return { market, errors };
-}
-export default {
-  async fetch(request) {
-    const url = new URL(request.url);
-    try {
-      if (url.pathname === "/symbols") {
-        const symbols = await topSymbols();
-        return Response.json({
-          bot: "BYBIT AI TRADER", mode: "USDC PAIRS - READ ONLY",
-          timestamp: new Date().toISOString(), count: symbols.length, symbols
-        });
-      }
-      if (url.pathname === "/momentum") {
-        const limit = Math.min(30, Math.max(5, Number(url.searchParams.get("limit") || 30)));
-        return Response.json({
-          bot: "BYBIT AI TRADER", mode: "MOMENTUM TEST - NO REAL MONEY",
-          timestamp: new Date().toISOString(), ...(await momentumTest(limit))
-        });
-      }
-    } catch (e) {
-      return Response.json({ error: String(e?.message || e) }, { status: 502 });
-    }
-    const { market, errors } = await marketAnalysis();
-    return Response.json({
-      bot: "BYBIT AI TRADER", mode: "READ ONLY - PAPER SIGNALS",
-      timestamp: new Date().toISOString(), market, errors
-    }, { status: market.length ? 200 : 502 });
-  },
-  async scheduled(controller) {
-    const res = await fetch(WORKER_URL);
-    const result = await res.json();
-    console.log(JSON.stringify({ event: "scheduled_market_check",
-      scheduledTime: new Date(controller.scheduledTime).toISOString(),
-      status: res.status, market: result.market, errors: result.errors }));
-    if (result.errors?.length) console.error("Market data errors:", result.errors);
-  }
-};
+    { ...daily, name: "btc_sma20_daily", btcSma: 20 },
+    { ...daily, name: "btc_sma30_daily", btcSma: 30 },
+    { ...daily, name: "btc_sma40_daily", btcSma: 40 },
+    { ...daily, name: "btc_sma50_daily", btcSma: 50 },
+    { ...daily, name: "btc_sma60_daily", btcSma: 60 },
+    { ...daily, name: "btc_sma75_daily", btcSma: 75 },
+    { ...daily, name: "btc_sma100_daily", btcSma: 100 },
+    { ...daily, name: "btc_sma50_hyst0_5", btcSma
