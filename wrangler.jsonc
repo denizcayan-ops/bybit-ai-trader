@@ -11,5 +11,14 @@
       "enabled": true,
       "invocation_logs": true
     }
-  }
+  },
+  "placement": {
+    "region": "gcp:europe-west4"
+  },
+  "services": [
+    {
+      "binding": "SELF",
+      "service": "bybit-ai-trader"
+    }
+  ]
 }
