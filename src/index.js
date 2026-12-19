@@ -71,8 +71,8 @@ return Response.json(
 },
 
 async scheduled(controller, env, ctx) {
-const response = await env.SELF.fetch(
-"https://bybit-ai-trader.internal/market-check"
+const response = await fetch(
+"https://bybit-ai-trader.deniz-cayan.workers.dev/market-check"
 );
 const result = await response.json();
 
