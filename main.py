@@ -4,7 +4,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 
-BASE_URL = "https://api.bybit.com/v5/market/tickers"
+BASE_URL = "https://api.bybit.eu/v5/market/tickers"
 
 
 def get_price(symbol):
