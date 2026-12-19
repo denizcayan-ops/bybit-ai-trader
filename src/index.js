@@ -1,54 +1,64 @@
+
 const BYBIT_API = "https://api.bybit.eu/v5/market/tickers";
 
-async function getPrice(symbol) {
-  const url = new URL(BYBIT_API);
-  url.searchParams.set("category", "spot");
-  url.searchParams.set("symbol", symbol);
+async function getMarketData() {
+  const results = [];
 
-  const response = await fetch(url);
-  const data = await response.json();
+  for (const symbol of ["BTCUSDT", "ETHUSDT"]) {
+    const url = new URL(BYBIT_API);
+    url.searchParams.set("category", "spot");
+    url.searchParams.set("symbol", symbol);
 
-  if (!response.ok || data.retCode !== 0) {
-    throw new Error(`Bybit error for ${symbol}: ${JSON.stringify(data)}`);
+    const response = await fetch(url);
+    const data = await response.json();
+
+    if (!response.ok || data.retCode !== 0) {
+      throw new Error(`Bybit error: ${JSON.stringify(data)}`);
+    }
+
+    const ticker = data.result.list[0];
+
+    results.push({
+      symbol,
+      price: Number(ticker.lastPrice),
+      change24h: Number(ticker.price24hPcnt) * 100
+    });
   }
 
-  const ticker = data.result.list[0];
-
-  return {
-    symbol,
-    price: Number(ticker.lastPrice),
-    change24h: Number(ticker.price24hPcnt) * 100
-  };
+  return results;
 }
 
 export default {
-  async fetch(request) {
+  async fetch() {
     try {
-      const results = await Promise.all([
-        getPrice("BTCUSDT"),
-        getPrice("ETHUSDT")
-      ]);
+      const market = await getMarketData();
 
-      return new Response(JSON.stringify({
+      return Response.json({
         bot: "BYBIT AI TRADER",
         mode: "READ ONLY",
         timestamp: new Date().toISOString(),
-        market: results
-      }, null, 2), {
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-store"
-        }
+        market
       });
     } catch (error) {
-      return new Response(JSON.stringify({
-        error: error.message
-      }, null, 2), {
-        status: 502,
-        headers: {
-          "Content-Type": "application/json"
-        }
-      });
+      return Response.json(
+        { error: error.message },
+        { status: 502 }
+      );
+    }
+  },
+
+  async scheduled(controller, env, ctx) {
+    try {
+      const market = await getMarketData();
+
+      console.log(JSON.stringify({
+        event: "scheduled_market_check",
+        scheduledTime: new Date(controller.scheduledTime).toISOString(),
+        market
+      }));
+
+    } catch (error) {
+      console.error("Scheduled check failed:", error);
     }
   }
 };
