@@ -1,0 +1,39 @@
+
+name: Bybit API Connection Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check-bybit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Bybit EU API
+        run: |
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          url = "https://api.bybit.eu/v5/market/tickers?category=spot&symbol=BTCUSDT"
+
+          try:
+              req = urllib.request.Request(
+                  url,
+                  headers={"User-Agent": "BybitAITrader/1.0"}
+              )
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  data = json.loads(response.read())
+
+              print("API response:", data["retMsg"])
+
+              if data["retCode"] == 0:
+                  ticker = data["result"]["list"][0]
+                  print("BTC price:", ticker["lastPrice"])
+                  print("CONNECTION SUCCESS")
+              else:
+                  print("API ERROR:", data)
+
+          except Exception as e:
+              print("CONNECTION FAILED:", repr(e))
+              raise
+          PY
