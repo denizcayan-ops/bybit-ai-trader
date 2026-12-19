@@ -1,5 +1,5 @@
 const API = "https://api.bybit.eu/v5/market";
-const WORKER_URL = "https://bybit-ai-trader.deniz-cayan.workers.dev/market-check";
+const WORKER_URL = "https://bybit-ai-trader.deniz-cayan.workers.dev/paper-check";
 const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
 const round = (v) => Number(v.toFixed(2));
 async function bybit(path, params) {
@@ -47,58 +47,68 @@ async function marketCheck() {
     ? market.push(r.value) : errors.push(String(r.reason?.message || r.reason)));
   return { market, errors };
 }
-function simulate(closes, period, hysteresis = 0) {
-  const start = 100;
-  let equity = 1000, peak = 1000, maxDD = 0, inMarket = false, switches = 0;
-  for (let i = start; i < closes.length - 1; i++) {
-    const sma = avg(closes.slice(i - period + 1, i + 1));
-    const threshold = sma * (inMarket ? 1 - hysteresis : 1 + hysteresis);
-    const next = closes[i] > threshold;
-    if (next !== inMarket) {
-      equity *= 1 - 0.001;
-      switches++;
-      inMarket = next;
-    }
-    if (inMarket) equity *= closes[i + 1] / closes[i];
-    peak = Math.max(peak, equity);
-    maxDD = Math.max(maxDD, (peak - equity) / peak);
-  }
-  return {
-    returnPercent: round((equity - 1000) / 10),
-    maxDrawdownPercent: round(maxDD * 100), switches, inMarket
-  };
-}
-async function momentumTest() {
-  const list = await candles("BTCUSDC", 1000, "D");
+async function paperCheck(env) {
+  if (!env.PAPER) throw new Error("KV binding PAPER не подключён");
+  const list = await candles("BTCUSDC", 100, "D");
   const closes = list.map((c) => c.close);
-  const variants = [
-    ["btc_sma20_daily", 20, 0], ["btc_sma30_daily", 30, 0],
-    ["btc_sma40_daily", 40, 0], ["btc_sma50_daily", 50, 0],
-    ["btc_sma60_daily", 60, 0], ["btc_sma75_daily", 75, 0],
-    ["btc_sma100_daily", 100, 0], ["btc_sma50_hyst0_5", 50, 0.005],
-    ["btc_sma50_hyst1", 50, 0.01], ["btc_sma50_hyst2", 50, 0.02],
-    ["btc_sma40_hyst1", 40, 0.01], ["btc_sma60_hyst1", 60, 0.01]
-  ].map(([name, period, hysteresis]) => ({
-    name, ...simulate(closes, period, hysteresis)
-  }));
-  return {
-    candles: list.length,
-    from: new Date(list[100].start).toISOString(),
-    to: new Date(list[list.length - 1].start).toISOString(),
-    variants,
-    benchmarks: {
-      btcHoldPercent: round((closes[closes.length - 1] / closes[100] - 1) * 100)
+  const last = list[list.length - 1];
+  const date = new Date(last.start).toISOString().slice(0, 10);
+  const price = last.close;
+  const sma60 = avg(closes.slice(-60));
+  let state = await env.PAPER.get("state", "json");
+  if (!state) {
+    state = {
+      startedAt: new Date().toISOString(), cash: 1000, btc: 0,
+      inMarket: false, lastDate: null, trades: [], history: []
+    };
+  }
+  let action = "HOLD_CASH";
+  if (state.lastDate !== date) {
+    const threshold = sma60 * (state.inMarket ? 0.99 : 1.01);
+    const shouldHold = price > threshold;
+    if (shouldHold && !state.inMarket) {
+      state.btc = state.cash * 0.999 / price;
+      state.cash = 0;
+      state.inMarket = true;
+      action = "BUY";
+      state.trades.push({ date, action, price: round(price), btc: state.btc });
+    } else if (!shouldHold && state.inMarket) {
+      state.cash = state.btc * price * 0.999;
+      state.btc = 0;
+      state.inMarket = false;
+      action = "SELL";
+      state.trades.push({ date, action, price: round(price), cash: round(state.cash) });
+    } else {
+      action = state.inMarket ? "HOLD_BTC" : "HOLD_CASH";
     }
+    state.lastDate = date;
+    const equity = state.cash + state.btc * price;
+    state.history.push({ date, price: round(price), equity: round(equity), action });
+    state.trades = state.trades.slice(-100);
+    state.history = state.history.slice(-365);
+    await env.PAPER.put("state", JSON.stringify(state));
+  } else {
+    action = state.inMarket ? "HOLD_BTC" : "HOLD_CASH";
+  }
+  const equity = state.cash + state.btc * price;
+  return {
+    strategy: "BTC SMA60 daily + hysteresis 1%",
+    date, price: round(price), sma60: round(sma60),
+    entryThreshold: round(sma60 * 1.01), exitThreshold: round(sma60 * 0.99),
+    action, inMarket: state.inMarket,
+    cash: round(state.cash), btc: state.btc,
+    equity: round(equity), returnPercent: round((equity - 1000) / 10),
+    trades: state.trades, history: state.history.slice(-30)
   };
 }
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     try {
-      if (url.pathname === "/momentum") {
+      if (url.pathname === "/paper" || url.pathname === "/paper-check") {
         return Response.json({
-          bot: "BYBIT AI TRADER", mode: "BTC TREND TEST - NO REAL MONEY",
-          timestamp: new Date().toISOString(), ...(await momentumTest())
+          bot: "BYBIT AI TRADER", mode: "PAPER PORTFOLIO - NO REAL MONEY",
+          timestamp: new Date().toISOString(), ...(await paperCheck(env))
         });
       }
     } catch (e) {
@@ -114,9 +124,9 @@ export default {
     const res = await fetch(WORKER_URL);
     const result = await res.json();
     console.log(JSON.stringify({
-      event: "scheduled_market_check",
+      event: "scheduled_paper_check",
       scheduledTime: new Date(controller.scheduledTime).toISOString(),
-      status: res.status, market: result.market, errors: result.errors
+      status: res.status, paper: result, errors: result.errors
     }));
     if (result.errors?.length) console.error("Market data errors:", result.errors);
   }
