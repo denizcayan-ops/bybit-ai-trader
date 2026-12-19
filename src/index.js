@@ -1,5 +1,4 @@
 const API = "https://api.bybit.eu/v5/market";
-const SYMBOLS = ["BTCUSDC", "ETHUSDC"];
 const WORKER_URL = "https://bybit-ai-trader.deniz-cayan.workers.dev/market-check";
 const avg = (a) => a.reduce((s, v) => s + v, 0) / a.length;
 const round = (v) => Number(v.toFixed(2));
@@ -7,39 +6,13 @@ async function bybit(path, params) {
   const url = new URL(`${API}/${path}`);
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
   const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-  const text = await res.text();
-  let data;
-  try { data = JSON.parse(text); }
-  catch { throw new Error(`Bybit HTTP ${res.status}`); }
-  if (!res.ok || data.retCode !== 0) throw new Error(`Bybit: ${JSON.stringify(data)}`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || data.retCode !== 0) {
+    throw new Error(`Bybit HTTP ${res.status}`);
+  }
   return data.result;
 }
-function rsi(closes) {
-  let gain = 0, loss = 0;
-  for (let i = closes.length - 14; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1];
-    gain += Math.max(d, 0); loss += Math.max(-d, 0);
-  }
-  return loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
-}
-function signalAt(closes, i, opt = {}, list = null) {
-  const close = closes[i];
-  const sma20 = avg(closes.slice(i - 19, i + 1));
-  const sma50 = avg(closes.slice(i - 49, i + 1));
-  const sma200 = i >= 199 ? avg(closes.slice(i - 199, i + 1)) : null;
-  const rsi14 = rsi(closes.slice(i - 14, i + 1));
-  let signal = "HOLD";
-  {
-    const trendOk = !opt.trend200 || (sma200 && close > sma200 && sma50 > sma200);
-    if (trendOk && sma20 > sma50 && close > sma20 && rsi14 >= 45 && rsi14 <= 65) {
-      signal = "BUY_WATCH";
-    } else if (sma20 < sma50 && close < sma20 && rsi14 >= 35 && rsi14 <= 55) {
-      signal = "SELL_WATCH";
-    }
-  }
-  return { signal, sma20, sma50, rsi14, close };
-}
-async function candles(symbol, total = 100, interval = "15") {
+async function candles(symbol, total, interval) {
   const map = new Map();
   let end;
   while (map.size < total) {
@@ -48,112 +21,103 @@ async function candles(symbol, total = 100, interval = "15") {
     const list = (await bybit("kline", p)).list || [];
     if (!list.length) break;
     list.forEach((c) => map.set(Number(c[0]), {
-      start: Number(c[0]), time: new Date(Number(c[0])).toISOString(),
-      open: Number(c[1]), high: Number(c[2]), low: Number(c[3]), close: Number(c[4])
+      start: Number(c[0]), close: Number(c[4])
     }));
     end = Math.min(...list.map((c) => Number(c[0]))) - 1;
     if (list.length < 1000) break;
   }
+  const step = interval === "D" ? 86400000 : Number(interval) * 60000;
   return [...map.values()]
-    .filter((c) => c.start + (interval === "D" ? 86400000 : Number(interval) * 60000) <= Date.now())
+    .filter((c) => c.start + step <= Date.now())
     .sort((a, b) => a.start - b.start).slice(-total);
 }
-async function analyze(symbol) {
-  const [tickers, list] = await Promise.all([
-    bybit("tickers", { category: "spot", symbol }), candles(symbol, 100)
-  ]);
-  const t = tickers.list?.[0];
-  if (!t || list.length < 50) throw new Error(`${symbol}: мало данных`);
-  const s = signalAt(list.map((c) => c.close), list.length - 1);
-  return { symbol, price: Number(t.lastPrice),
-    change24h: round(Number(t.price24hPcnt) * 100), timeframe: "15m",
-    lastClose: round(s.close), sma20: round(s.sma20), sma50: round(s.sma50),
-    rsi14: round(s.rsi14), trend: s.sma20 > s.sma50 ? "UP" : "DOWN", signal: s.signal };
+async function ticker(symbol) {
+  const data = await bybit("tickers", { category: "spot", symbol });
+  const t = data.list?.[0];
+  if (!t) throw new Error(`${symbol}: нет данных`);
+  return {
+    symbol, price: Number(t.lastPrice),
+    change24h: round(Number(t.price24hPcnt) * 100)
+  };
 }
-async function topSymbols() {
-  const data = await bybit("tickers", { category: "spot" });
-  return (data.list || []).filter((t) => t.symbol.endsWith("USDC"))
-    .map((t) => ({
-      symbol: t.symbol, price: Number(t.lastPrice),
-      change24h: round(Number(t.price24hPcnt) * 100),
-      turnover24h: round(Number(t.turnover24h))
-    })).sort((a, b) => b.turnover24h - a.turnover24h);
+async function marketCheck() {
+  const settled = await Promise.allSettled(["BTCUSDC", "ETHUSDC"].map(ticker));
+  const market = [], errors = [];
+  settled.forEach((r) => r.status === "fulfilled"
+    ? market.push(r.value) : errors.push(String(r.reason?.message || r.reason)));
+  return { market, errors };
 }
-async function momentumTest(limit = 20) {
-  const established = ["BTCUSDC", "ETHUSDC", "SOLUSDC", "XRPUSDC", "ADAUSDC",
-    "DOGEUSDC", "LINKUSDC", "LTCUSDC", "AVAXUSDC", "NEARUSDC", "AAVEUSDC",
-    "UNIUSDC", "XLMUSDC", "ALGOUSDC", "HBARUSDC"];
-  const items = established.map((symbol) => ({ symbol }));
-  const series = [];
-  for (const item of items) {
-    const list = await candles(item.symbol, 1000, "D");
-    series.push({ symbol: item.symbol, byTime: new Map(list.map((c) => [c.start, c.close])) });
-  }
-  const times = [...series[0].byTime.keys()].sort((a, b) => a - b);
-  series.forEach((s) => {
-    s.closes = times.map((t) => s.byTime.get(t) ?? null); delete s.byTime;
-  });
+function simulate(closes, period, hysteresis = 0) {
   const start = 100;
-  function simulate(opt) {
-    let equity = 1000, peak = 1000, maxDD = 0, weights = new Map(), rebalances = 0, switches = 0;
-    const btc = series.find((s) => s.symbol === "BTCUSDC");
-    const simStart = start + (opt.startOffset || 0);
-    for (let i = simStart; i < times.length - 1; i++) {
-      if ((i - simStart) % opt.hold === 0) {
-        const universe = series.slice(0, opt.universe || 20)
-          .filter((s) => !(opt.exclude || []).includes(s.symbol));
-        let ranked = universe
-          .filter((s) => s.closes[i] && s.closes[i - opt.lookback])
-          .filter((s) => !opt.absolute || (
-            s.closes[i] / s.closes[i - opt.lookback] > 1 &&
-            s.closes[i] > avg(s.closes.slice(i - 199, i + 1).filter(Boolean))
-          ))
-          .map((s) => ({
-          symbol: s.symbol, score: s.closes[i] / s.closes[i - opt.lookback] - 1
-        })).sort((a, b) => b.score - a.score).slice(0, opt.top);
-        if (opt.btcFilter) {
-          const period = opt.btcSma || 200;
-          const sma = avg(btc.closes.slice(i - period + 1, i + 1).filter(Boolean));
-          const band = opt.hysteresis || 0;
-          const threshold = sma * (weights.size ? 1 - band : 1 + band);
-          if (btc.closes[i] <= threshold) ranked = [];
-        }
-        const slots = opt.fixedSlot ? opt.top : ranked.length;
-        const next = new Map(ranked.map((r) => [r.symbol, (opt.exposure || 1) / slots]));
-        let turnover = 0;
-        new Set([...weights.keys(), ...next.keys()]).forEach((symbol) => {
-          turnover += Math.abs((next.get(symbol) || 0) - (weights.get(symbol) || 0));
-        });
-        if (turnover > 0) switches++;
-        equity *= 1 - turnover * 0.001;
-        weights = next; rebalances++;
-      }
-      let change = 0;
-      weights.forEach((weight, symbol) => {
-        const s = series.find((x) => x.symbol === symbol);
-        if (s.closes[i] && s.closes[i + 1]) {
-          change += weight * (s.closes[i + 1] / s.closes[i] - 1);
-        }
-      });
-      equity *= 1 + change;
-      peak = Math.max(peak, equity);
-      maxDD = Math.max(maxDD, (peak - equity) / peak);
+  let equity = 1000, peak = 1000, maxDD = 0, inMarket = false, switches = 0;
+  for (let i = start; i < closes.length - 1; i++) {
+    const sma = avg(closes.slice(i - period + 1, i + 1));
+    const threshold = sma * (inMarket ? 1 - hysteresis : 1 + hysteresis);
+    const next = closes[i] > threshold;
+    if (next !== inMarket) {
+      equity *= 1 - 0.001;
+      switches++;
+      inMarket = next;
     }
-    return {
-      name: opt.name, returnPercent: round((equity - 1000) / 10),
-      maxDrawdownPercent: round(maxDD * 100), rebalances, switches,
-      holdings: [...weights.keys()]
-    };
+    if (inMarket) equity *= closes[i + 1] / closes[i];
+    peak = Math.max(peak, equity);
+    maxDD = Math.max(maxDD, (peak - equity) / peak);
   }
-  const base = { lookback: 30, hold: 7, top: 3 };
-  const btcOnly = { ...base, top: 1, universe: 1, btcFilter: true };
-  const daily = { ...btcOnly, hold: 1 };
+  return {
+    returnPercent: round((equity - 1000) / 10),
+    maxDrawdownPercent: round(maxDD * 100), switches, inMarket
+  };
+}
+async function momentumTest() {
+  const list = await candles("BTCUSDC", 1000, "D");
+  const closes = list.map((c) => c.close);
   const variants = [
-    { ...daily, name: "btc_sma20_daily", btcSma: 20 },
-    { ...daily, name: "btc_sma30_daily", btcSma: 30 },
-    { ...daily, name: "btc_sma40_daily", btcSma: 40 },
-    { ...daily, name: "btc_sma50_daily", btcSma: 50 },
-    { ...daily, name: "btc_sma60_daily", btcSma: 60 },
-    { ...daily, name: "btc_sma75_daily", btcSma: 75 },
-    { ...daily, name: "btc_sma100_daily", btcSma: 100 },
-    { ...daily, name: "btc_sma50_hyst0_5", btcSma
+    ["btc_sma20_daily", 20, 0], ["btc_sma30_daily", 30, 0],
+    ["btc_sma40_daily", 40, 0], ["btc_sma50_daily", 50, 0],
+    ["btc_sma60_daily", 60, 0], ["btc_sma75_daily", 75, 0],
+    ["btc_sma100_daily", 100, 0], ["btc_sma50_hyst0_5", 50, 0.005],
+    ["btc_sma50_hyst1", 50, 0.01], ["btc_sma50_hyst2", 50, 0.02],
+    ["btc_sma40_hyst1", 40, 0.01], ["btc_sma60_hyst1", 60, 0.01]
+  ].map(([name, period, hysteresis]) => ({
+    name, ...simulate(closes, period, hysteresis)
+  }));
+  return {
+    candles: list.length,
+    from: new Date(list[100].start).toISOString(),
+    to: new Date(list[list.length - 1].start).toISOString(),
+    variants,
+    benchmarks: {
+      btcHoldPercent: round((closes[closes.length - 1] / closes[100] - 1) * 100)
+    }
+  };
+}
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === "/momentum") {
+        return Response.json({
+          bot: "BYBIT AI TRADER", mode: "BTC TREND TEST - NO REAL MONEY",
+          timestamp: new Date().toISOString(), ...(await momentumTest())
+        });
+      }
+    } catch (e) {
+      return Response.json({ error: String(e?.message || e) }, { status: 502 });
+    }
+    const { market, errors } = await marketCheck();
+    return Response.json({
+      bot: "BYBIT AI TRADER", mode: "READ ONLY - PAPER SIGNALS",
+      timestamp: new Date().toISOString(), market, errors
+    }, { status: market.length ? 200 : 502 });
+  },
+  async scheduled(controller) {
+    const res = await fetch(WORKER_URL);
+    const result = await res.json();
+    console.log(JSON.stringify({
+      event: "scheduled_market_check",
+      scheduledTime: new Date(controller.scheduledTime).toISOString(),
+      status: res.status, market: result.market, errors: result.errors
+    }));
+    if (result.errors?.length) console.error("Market data errors:", result.errors);
+  }
+};
