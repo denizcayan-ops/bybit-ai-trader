@@ -66,7 +66,7 @@ async function candles(symbol, total = 100, interval = "15") {
     if (list.length < 1000) break;
   }
   return [...map.values()]
-    .filter((c) => c.start + Number(interval) * 60000 <= Date.now())
+    .filter((c) => c.start + (interval === "D" ? 86400000 : Number(interval) * 60000) <= Date.now())
     .sort((a, b) => a.start - b.start).slice(-total);
 }
 async function analyze(symbol) {
@@ -91,17 +91,20 @@ async function topSymbols() {
     })).sort((a, b) => b.turnover24h - a.turnover24h);
 }
 async function momentumTest(limit = 20) {
-  const items = (await topSymbols()).filter((s) => s.symbol !== "EURCUSDC").slice(0, limit);
+  const established = ["BTCUSDC", "ETHUSDC", "SOLUSDC", "XRPUSDC", "ADAUSDC",
+    "DOGEUSDC", "LINKUSDC", "LTCUSDC", "AVAXUSDC", "NEARUSDC", "AAVEUSDC",
+    "UNIUSDC", "XLMUSDC", "ALGOUSDC", "HBARUSDC"];
+  const items = established.map((symbol) => ({ symbol }));
   const series = [];
   for (const item of items) {
-    const list = await candles(item.symbol, 5000, "60");
+    const list = await candles(item.symbol, 1000, "D");
     series.push({ symbol: item.symbol, byTime: new Map(list.map((c) => [c.start, c.close])) });
   }
   const times = [...series[0].byTime.keys()].sort((a, b) => a - b);
   series.forEach((s) => {
     s.closes = times.map((t) => s.byTime.get(t) ?? null); delete s.byTime;
   });
-  const start = 1440;
+  const start = 200;
   function simulate(opt) {
     let equity = 1000, peak = 1000, maxDD = 0, weights = new Map(), rebalances = 0;
     const btc = series.find((s) => s.symbol === "BTCUSDC");
@@ -119,7 +122,7 @@ async function momentumTest(limit = 20) {
           const sma200 = avg(btc.closes.slice(i - 199, i + 1));
           if (btc.closes[i] <= sma200) ranked = [];
         }
-        const next = new Map(ranked.map((r) => [r.symbol, 1 / ranked.length]));
+        const next = new Map(ranked.map((r) => [r.symbol, (opt.exposure || 1) / ranked.length]));
         let turnover = 0;
         new Set([...weights.keys(), ...next.keys()]).forEach((symbol) => {
           turnover += Math.abs((next.get(symbol) || 0) - (weights.get(symbol) || 0));
@@ -144,19 +147,17 @@ async function momentumTest(limit = 20) {
       holdings: [...weights.keys()]
     };
   }
-  const base = { lookback: 720, hold: 168, top: 3 };
+  const base = { lookback: 30, hold: 7, top: 3 };
   const variants = [
-    { ...base, name: "mom30_top3_top20" },
-    { ...base, name: "exclude_icnt_strk", exclude: ["ICNTUSDC", "STRKUSDC"] },
-    { ...base, name: "universe_top30", universe: 30 },
-    { ...base, name: "lookback21d", lookback: 504 },
-    { ...base, name: "lookback45d", lookback: 1080 },
-    { ...base, name: "lookback60d", lookback: 1440 },
-    { ...base, name: "hold14d", hold: 336 },
-    { ...base, name: "start_plus14d", startOffset: 336 },
-    { ...base, name: "start_plus28d", startOffset: 672 },
-    { ...base, name: "top2", top: 2 },
-    { ...base, name: "top4", top: 4 }
+    { ...base, name: "mom30_top3_weekly" },
+    { ...base, name: "mom60_top3_weekly", lookback: 60 },
+    { ...base, name: "mom90_top3_weekly", lookback: 90 },
+    { ...base, name: "mom30_top5_weekly", top: 5 },
+    { ...base, name: "mom30_top3_14d", hold: 14 },
+    { ...base, name: "mom30_top3_monthly", hold: 30 },
+    { ...base, name: "mom30_top3_btc_filter", btcFilter: true },
+    { ...base, name: "mom30_top3_half_cash", exposure: 0.5 },
+    { ...base, name: "mom60_top5_14d", lookback: 60, top: 5, hold: 14 }
   ].map(simulate);
   const btc = series.find((s) => s.symbol === "BTCUSDC");
   const last = times.length - 1;
