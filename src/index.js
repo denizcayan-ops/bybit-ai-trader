@@ -115,6 +115,10 @@ async function momentumTest(limit = 20) {
           .filter((s) => !(opt.exclude || []).includes(s.symbol));
         let ranked = universe
           .filter((s) => s.closes[i] && s.closes[i - opt.lookback])
+          .filter((s) => !opt.absolute || (
+            s.closes[i] / s.closes[i - opt.lookback] > 1 &&
+            s.closes[i] > avg(s.closes.slice(i - 199, i + 1).filter(Boolean))
+          ))
           .map((s) => ({
           symbol: s.symbol, score: s.closes[i] / s.closes[i - opt.lookback] - 1
         })).sort((a, b) => b.score - a.score).slice(0, opt.top);
@@ -149,15 +153,15 @@ async function momentumTest(limit = 20) {
   }
   const base = { lookback: 30, hold: 7, top: 3 };
   const variants = [
-    { ...base, name: "mom30_top3_weekly" },
-    { ...base, name: "mom60_top3_weekly", lookback: 60 },
-    { ...base, name: "mom90_top3_weekly", lookback: 90 },
-    { ...base, name: "mom30_top5_weekly", top: 5 },
-    { ...base, name: "mom30_top3_14d", hold: 14 },
-    { ...base, name: "mom30_top3_monthly", hold: 30 },
-    { ...base, name: "mom30_top3_btc_filter", btcFilter: true },
-    { ...base, name: "mom30_top3_half_cash", exposure: 0.5 },
-    { ...base, name: "mom60_top5_14d", lookback: 60, top: 5, hold: 14 }
+    { ...base, name: "relative_mom30_top3" },
+    { ...base, name: "absolute_mom30_top3", absolute: true },
+    { ...base, name: "absolute_mom60_top3", lookback: 60, absolute: true },
+    { ...base, name: "absolute_mom90_top3", lookback: 90, absolute: true },
+    { ...base, name: "absolute_mom30_top5", top: 5, absolute: true },
+    { ...base, name: "absolute_mom30_monthly", hold: 30, absolute: true },
+    { ...base, name: "absolute_mom30_btc_filter", absolute: true, btcFilter: true },
+    { ...base, name: "absolute_mom30_half_cash", absolute: true, exposure: 0.5 },
+    { ...base, name: "btc_trend_or_cash", top: 1, absolute: true, universe: 1 }
   ].map(simulate);
   const btc = series.find((s) => s.symbol === "BTCUSDC");
   const last = times.length - 1;
